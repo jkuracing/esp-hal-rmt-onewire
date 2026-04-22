@@ -206,6 +206,19 @@ pub enum Error {
     SendError(esp_hal::rmt::Error),
 }
 
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> Result<(), core::fmt::Error> {
+        match self {
+            Error::InputNotHigh => write!(f, "1-Wire input pin is not high at start of operation"),
+            Error::ReceiveTimedOut => write!(f, "Timed out waiting for 1-Wire response"),
+            Error::ReceiveError(e) => write!(f, "Error receiving 1-Wire response: {:?}", e),
+            Error::SendError(e) => write!(f, "Error sending 1-Wire signal: {:?}", e),
+        }
+    }
+}
+
+impl core::error::Error for Error {}
+
 #[cfg(feature = "embedded-onewire-traits")]
 #[derive(Copy, Clone, Debug)]
 pub struct Status {
