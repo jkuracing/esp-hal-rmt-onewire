@@ -56,11 +56,13 @@ impl<'a> OneWire<'a> {
         let rx_input = input.clone().with_input_inverter(true);
 
         let tx = txcc
-            .configure_tx(tx_output, tx_config)
-            .map_err(Error::SendError)?;
+            .configure_tx(&tx_config)
+            .map_err(Error::ConfigError)?
+            .with_pin(tx_output);
         let rx = rxcc
-            .configure_rx(rx_input, rx_config)
-            .map_err(Error::ReceiveError)?;
+            .configure_rx(&rx_config)
+            .map_err(Error::ConfigError)?
+            .with_pin(rx_input);
 
         Ok(Self {
             rx,
@@ -204,6 +206,7 @@ pub enum Error {
     ReceiveTimedOut,
     ReceiveError(esp_hal::rmt::Error),
     SendError(esp_hal::rmt::Error),
+    ConfigError(esp_hal::rmt::ConfigError),
 }
 
 impl core::fmt::Display for Error {
@@ -213,6 +216,7 @@ impl core::fmt::Display for Error {
             Error::ReceiveTimedOut => write!(f, "Timed out waiting for 1-Wire response"),
             Error::ReceiveError(e) => write!(f, "Error receiving 1-Wire response: {:?}", e),
             Error::SendError(e) => write!(f, "Error sending 1-Wire signal: {:?}", e),
+            Error::ConfigError(e) => write!(f, "Error configuring 1-Wire RMT channel: {:?}", e),
         }
     }
 }
