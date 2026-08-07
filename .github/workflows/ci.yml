@@ -1,0 +1,118 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Everything here builds for xtensa-esp32s3-none-elf: .cargo/config.toml pins
+# that target and enables `-Z build-std`, and src/lib.rs needs
+# `#![feature(generic_const_exprs)]`. Both require the nightly-based Xtensa
+# toolchain, so every job installs it and invokes `cargo +esp`.
+jobs:
+  fmt:
+    name: Rust Format Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Xtensa toolchain
+        uses: esp-rs/xtensa-toolchain@v1.5
+        # espup resolves "latest Xtensa Rust" through the GitHub API. Those
+        # calls are unauthenticated by default and share the 60-request/hour
+        # per-IP budget, which trips espup into
+        # "HTTP GET Error: GitHub API returned status code: 403 Forbidden".
+        # Authenticating raises the ceiling to 1000/hour per repository, which
+        # the espup README recommends for CI. Do NOT set this when running
+        # espup on a dev machine — see esp-rs/xtensa-toolchain#15.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          default: false
+          buildtargets: esp32s3
+          ldproxy: false
+
+      - name: Check formatting
+        run: cargo +esp fmt --all -- --check
+
+  clippy:
+    name: Clippy (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            features: ""
+          - name: all-features
+            features: "--all-features"
+          - name: esp32s3 only
+            features: "--no-default-features --features esp32s3"
+          - name: esp32s3 + search-masks
+            features: "--no-default-features --features esp32s3,search-masks"
+          - name: esp32s3 + onewire-traits
+            features: "--no-default-features --features esp32s3,embedded-onewire-traits"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Xtensa toolchain
+        uses: esp-rs/xtensa-toolchain@v1.5
+        # See the fmt job for why GITHUB_TOKEN is set here.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          default: false
+          buildtargets: esp32s3
+          ldproxy: false
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      # Scoped to --lib --examples rather than --all-targets on purpose:
+      # --all-targets builds the lib-test target even though Cargo.toml sets
+      # `[lib] test = false`, and that target fails on a bare-metal target with
+      # "error: `#[panic_handler]` function required, but not found".
+      - name: Clippy
+        run: cargo +esp clippy --lib --examples ${{ matrix.features }} -- -D warnings
+
+  check:
+    name: Check Examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Xtensa toolchain
+        uses: esp-rs/xtensa-toolchain@v1.5
+        # See the fmt job for why GITHUB_TOKEN is set here.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          default: false
+          buildtargets: esp32s3
+          ldproxy: false
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      # `check`, not `build`: linking examples needs xtensa-esp32s3-elf-gcc from
+      # the ESP-IDF GCC toolchain, which this action does not install. Checking
+      # type-checks examples/thermometer.rs without a link step, so the example
+      # cannot silently rot while staying cheap. Promote to `build` if the GCC
+      # toolchain is ever added here.
+      - name: Check lib and examples
+        run: cargo +esp check --lib --examples --all-features
