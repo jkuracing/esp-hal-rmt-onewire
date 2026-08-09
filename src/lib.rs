@@ -5,6 +5,7 @@
 #[cfg(feature = "embedded-onewire-traits")]
 use embassy_futures::block_on;
 use embassy_futures::select::*;
+#[cfg(feature = "embedded-onewire-traits")]
 use embedded_onewire::OneWireResult;
 use esp_hal::{
     gpio::{
