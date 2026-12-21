@@ -13,34 +13,39 @@ use esp_hal::{
         Pull,
     },
     rmt::{
-        Channel, PulseCode, Rx as RxDir, RxChannelConfig, RxChannelCreator, Tx as TxDir,
-        TxChannelConfig, TxChannelCreator,
+        PulseCode, Rmt, RxChannel, RxConfig, RxError, RxInstance, TxChannel, TxConfig, TxError,
+        TxInstance,
     },
+    time::Rate,
     Async,
 };
 
 pub struct OneWire<'a> {
-    rx: Channel<'a, Async, RxDir>,
-    tx: Channel<'a, Async, TxDir>,
+    rx: RxChannel<'a, Async>,
+    tx: TxChannel<'a, Async>,
     input: InputSignal<'a>,
     #[cfg(feature = "embedded-onewire-traits")]
     overdrive_mode: bool,
 }
 
 impl<'a> OneWire<'a> {
-    pub fn new<Txc: TxChannelCreator<'a, Async>, Rxc: RxChannelCreator<'a, Async>, P: Pin + 'a>(
-        txcc: Txc,
-        rxcc: Rxc,
+    /// Creates the bus on one TX and one RX channel of `rmt`.
+    ///
+    /// The channels borrow `rmt`, so it must outlive the bus. All timing constants in this
+    /// crate assume a 1 MHz tick (1 us), which `new` sets on both channels.
+    pub fn new<Txc: TxInstance + 'a, Rxc: RxInstance + 'a, P: Pin + 'a>(
+        rmt: &'a Rmt<'_, Async>,
+        txc: Txc,
+        rxc: Rxc,
         pin: P,
     ) -> Result<Self, Error> {
-        let rx_config = RxChannelConfig::default()
-            .with_clk_divider(80)
-            .with_idle_threshold(1000)
-            .with_filter_threshold(10)
-            .with_carrier_modulation(false);
-        let tx_config = TxChannelConfig::default()
-            .with_clk_divider(80)
-            .with_carrier_modulation(false);
+        // One tick is 1 us. The receiver ends a frame after 1 ms of idle line and ignores
+        // pulses shorter than 125 ns (10 cycles of an 80 MHz clock).
+        let rx_config = RxConfig::default()
+            .with_tick_rate(Rate::from_mhz(1))
+            .with_idle_ns(1_000_000)
+            .with_min_pulse_ns(125);
+        let tx_config = TxConfig::default().with_tick_rate(Rate::from_mhz(1));
 
         let mut pin: Flex = Flex::new(pin);
 
@@ -56,12 +61,12 @@ impl<'a> OneWire<'a> {
         let tx_output = output.with_output_inverter(true);
         let rx_input = input.clone().with_input_inverter(true);
 
-        let tx = txcc
-            .configure_tx(&tx_config)
+        let tx = rmt
+            .async_tx_channel(txc, tx_config)
             .map_err(Error::ConfigError)?
             .with_pin(tx_output);
-        let rx = rxcc
-            .configure_rx(&rx_config)
+        let rx = rmt
+            .async_rx_channel(rxc, rx_config)
             .map_err(Error::ConfigError)?
             .with_pin(rx_input);
 
@@ -78,7 +83,6 @@ impl<'a> OneWire<'a> {
         let data = [
             PulseCode::new(Level::Low, 60, Level::High, 600),
             PulseCode::new(Level::Low, 600, Level::Low, 0),
-            PulseCode::end_marker(),
         ];
         let mut indata = [PulseCode::default(); 10];
 
@@ -95,23 +99,20 @@ impl<'a> OneWire<'a> {
         indata: &mut [PulseCode],
         data: &[PulseCode],
     ) -> Result<(), Error> {
-        let delay = [
-            PulseCode::new(Level::Low, 30000, Level::Low, 0),
-            PulseCode::end_marker(),
-        ]; // timeout delay for 30ms using the RMT tx peripheral.
+        let delay = [PulseCode::new(Level::Low, 30000, Level::Low, 0)]; // timeout delay for 30ms using the RMT tx peripheral.
         if self.input.level() == Level::Low {
             Err(Error::InputNotHigh)?;
         }
         // This relies on select polling in order to set up the rx & tx registers, which is not strictly documented behavior.
-        let res = select(self.rx.receive(indata), async {
-            let r = self.tx.transmit(data).await;
-            let _ = self.tx.transmit(&delay).await;
+        let res = select(self.rx.receive_async(indata), async {
+            let r = self.tx.transmit_async(data).await;
+            let _ = self.tx.transmit_async(&delay).await;
             r
         })
         .await;
 
         match res {
-            Either::First(Ok(_)) => Ok(()),
+            Either::First(Ok(_count)) => Ok(()),
             Either::First(Err(r)) => Err(Error::ReceiveError(r)),
             Either::Second(Ok(())) => Err(Error::ReceiveTimedOut),
             Either::Second(Err(e)) => Err(Error::SendError(e)),
@@ -165,7 +166,7 @@ impl<'a> OneWire<'a> {
         (0..8).for_each(|n| {
             data[n] = Self::encode_bit(0 != byte & 1 << n);
         });
-        self.tx.transmit(&data).await?;
+        self.tx.transmit_async(&data).await?;
         Ok(())
     }
 
@@ -205,8 +206,8 @@ impl<'a> OneWire<'a> {
 pub enum Error {
     InputNotHigh,
     ReceiveTimedOut,
-    ReceiveError(esp_hal::rmt::Error),
-    SendError(esp_hal::rmt::Error),
+    ReceiveError(RxError),
+    SendError(TxError),
     ConfigError(esp_hal::rmt::ConfigError),
 }
 
@@ -247,9 +248,15 @@ impl embedded_onewire::OneWireStatus for Status {
     }
 }
 
-impl From<esp_hal::rmt::Error> for Error {
-    fn from(e: esp_hal::rmt::Error) -> Error {
+impl From<TxError> for Error {
+    fn from(e: TxError) -> Error {
         Error::SendError(e)
+    }
+}
+
+impl From<RxError> for Error {
+    fn from(e: RxError) -> Error {
+        Error::ReceiveError(e)
     }
 }
 
