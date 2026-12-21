@@ -3,7 +3,7 @@
 use embassy_futures::block_on;
 use esp_backtrace as _;
 use esp_hal::delay::Delay;
-use esp_hal::{clock::CpuClock, rmt::*, time::Rate};
+use esp_hal::{clock::CpuClock, rmt::*};
 use esp_hal_rmt_onewire::*;
 use esp_println::println;
 
@@ -13,10 +13,16 @@ fn main() -> ! {
     let peripherals = esp_hal::init(config);
     let delay = Delay::new();
 
-    let rmt = Rmt::new(peripherals.RMT, Rate::from_mhz(80_u32))
+    let rmt = Rmt::new(peripherals.RMT, RmtConfig::default())
         .unwrap()
         .into_async();
-    let mut ow = OneWire::new(rmt.channel0, rmt.channel4, peripherals.GPIO6).unwrap();
+    let mut ow = OneWire::new(
+        &rmt,
+        peripherals.RMT_CH0,
+        peripherals.RMT_CH4,
+        peripherals.GPIO6,
+    )
+    .unwrap();
 
     loop {
         println!("Resetting the bus");
